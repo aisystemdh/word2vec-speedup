@@ -7,7 +7,7 @@ except ImportError:
     raise ImportError('Use Python3!')
 import pickle
 import numpy as np
-
+# PTB 데이터를 로더 한뒤 data/ptb에 로더한 데이터와 전처리한 npy로 저장 해두는 loader
 
 url_base = 'https://raw.githubusercontent.com/tomsercu/lstm/master/data/'
 key_file = {
