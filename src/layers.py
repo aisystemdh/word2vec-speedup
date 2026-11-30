@@ -1,4 +1,5 @@
 import numpy as np
+from common.util import UnigramSampler
 #개선점 1: 임베딩 계층 입력이 원 핫이기에 인덱싱을 통해서 가중치의 특정 행을 뽑아내어 은닉 뉴런을 형성
 
 class Embedding:
@@ -67,6 +68,7 @@ class EmbeddingDot:
         #왜 target_W에서 하나의 행을 뽑지? 입력이 전치가 되어 있는 것인가 ?
         target_W = self.embed.forward(idx)
         out = np.sum(target_W * h, axis = 1)
+        self.cache = (h, target_W)
 
         return out
     
@@ -77,10 +79,91 @@ class EmbeddingDot:
         dout = dout.reshape(dout.shape[0], 1)
         dtarget_W = dout *  h        
         self.embed.backward(dtarget_W)
-
         dh = dout * target_W
         return dh
+
+#공식 오픈 소스에서 가져옴
+class SigmoidWithLoss:
+    def __init__(self):
+        self.params, self.grads = [], []
+        self.loss = None
+        self.y = None
+        self.t = None
+
+    def forward(self, x, t):
+        self.t = t
+        self.y = 1 / (1 + np.exp(-x))
+
+        batch_size = self.t.shape[0]
+        self.loss = -np.sum(
+            t * np.log(self.y + 1e-7)
+            + (1 - t) * np.log(1 - self.y + 1e-7)
+        ) / batch_size
+
+        return self.loss
+
+    def backward(self, dout=1):
+        batch_size = self.t.shape[0]
+        dx = (self.y - self.t) * dout / batch_size
+        return dx
     
+
+class NegativeSamplingLoss:
+    def __init__(self, W , corpus , power = 0.75 ,sample_size=5):
+        self.sample_size = sample_size
+        #부정 샘플 타겟 뽑는 샘플러 
+        self.sampler = UnigramSampler(corpus,power,sample_size)
+        #부정 샘플 개수 + 정답 샘플 1개로 계층 생성
+        self.loss_layers = [SigmoidWithLoss() for _ in range(sample_size + 1)]
+        self.embed_dot_layers = [EmbeddingDot(W) for _ in range(sample_size + 1)]
+        
+        self.params, self.grads = [], [] 
+
+        # 계층의 가중치와 기울기 갱신 
+        for layer in self.embed_dot_layers:
+            self.params += layer.params
+            self.grads += layer.grads
+
+    def forward(self , h , target):
+        # 타겟의 갯수가 몇개인지 확인 , 그만큼 배치 사이즈를 가져온다.
+        batch_size = target.shape[0]
+        # 부정 타겟 생성
+
+        nagative_sample = self.sampler.get_nagative_sample(target)
+
+        #순전파의 목적은 결국 임베딩 dot을 한 특정 가중치 행 하나와 타겟 인덱스의 dot를 확률로 변환하여 
+        #손실을 계산하는 것이다.
+        #긍정 타겟 기반 순전파
+        score = self.embed_dot_layers[0].forward(h,target)
+        correct_label = np.ones(batch_size,dtype = np.int32)
+        loss = self.loss_layers[0].forward(score,correct_label)
+        
+        #부정 타겟 기반 순전파
+        negative_label = np.zeros(batch_size, dtype = np.int32)
+        for i in range(self.sample_size):
+            #각 미니배치의 첫번째 부정 샘플을 한번에 계산
+            negative_target = nagative_sample[:, i]
+            score = self.embed_dot_layers[1+i].forward(h,negative_target)
+            loss +=self.loss_layers[1+ i].forward(score,negative_label)
+
+        return loss
+
+    def backward(self , dout=1):
+        dh = 0 
+        for l0, l1 in zip(self.loss_layers, self.embed_dot_layers):
+            dscore = l0.backward(dout)
+            dh += l1.backward(dscore)
+
+        return dh
+    
+
+
+
+
+
+
+            
+
 
 
 
